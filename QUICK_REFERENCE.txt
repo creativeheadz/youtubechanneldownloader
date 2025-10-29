@@ -1,0 +1,221 @@
+╔═══════════════════════════════════════════════════════════════════════════╗
+║         YouTube CHANNEL DOWNLOADER - QUICK REFERENCE CARD                 ║
+╚═══════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ LAUNCHING THE APPLICATION                                                   │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   GUI (Recommended):
+   ➜ python run_gui.py
+
+   CLI (Command Line):
+   ➜ python youtube_channel_downloader.py [url] [output_dir]
+
+   Example:
+   ➜ python run_gui.py
+   ➜ python youtube_channel_downloader.py "https://www.youtube.com/@channel/videos"
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ INSTALLATION                                                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   1. Install Python Packages:
+      pip install -r requirements.txt
+
+   2. Install FFmpeg:
+      • Windows: Download from ffmpeg.org
+      • Mac:     brew install ffmpeg
+      • Linux:   sudo apt-get install ffmpeg
+
+   3. Verify Installation:
+      ffmpeg -version
+      python -m yt_dlp --version
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ GUI WORKFLOW (Step by Step)                                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   1. ENTER CHANNEL URL
+      └─ Paste any YouTube channel URL
+      └─ Example: https://www.youtube.com/@channelname/videos
+
+   2. OPTIONAL: SET OUTPUT DIRECTORY
+      └─ Click "Browse" to choose where to save files
+      └─ Default: Your Downloads/YouTube folder
+
+   3. CLICK "HARVEST CHANNEL"
+      └─ Extracts all video information (doesn't download yet)
+      └─ Watch the log on the right side
+      └─ Wait for "Successfully harvested X videos!"
+
+   4. SELECT VIDEOS TO DOWNLOAD
+      └─ By default, all videos are checked
+      └─ Use Search box to find specific videos
+      └─ Check/Uncheck videos as desired
+      └─ Use "Select All" / "Deselect All" for quick actions
+
+   5. OPTIONAL: CONFIGURE ADVANCED OPTIONS
+      └─ Adjust "Sleep between videos" (prevent rate limiting)
+      └─ Enable "Use cookies" (for restricted content)
+      └─ Enable "Use proxy" (for regional restrictions)
+
+   6. CLICK "DOWNLOAD SELECTED VIDEOS"
+      └─ Downloads and converts selected videos
+      └─ Check real-time log for progress
+      └─ Wait for "Download complete!"
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ UNDERSTANDING THE OUTPUT FOLDER                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   channelname/
+   ├── webm/              ← Original video files
+   │   ├── Video1.webm
+   │   ├── Video2.webm
+   │   └── ...
+   ├── mp3/               ← Audio extracted (320kbps)
+   │   ├── Video1.mp3
+   │   ├── Video2.mp3
+   │   └── ...
+   └── thumbnails/       ← Video cover images
+       ├── Video1.jpg
+       ├── Video2.jpg
+       └── ...
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ CONFIGURATION OPTIONS EXPLAINED                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   Sleep Between Videos (seconds)
+   • Default: 2
+   • Purpose: Prevent YouTube from rate-limiting your requests
+   • When to increase: If getting HTTP errors or timeouts
+   • Range: 0 (no delay) to 60 seconds
+
+   Use Cookies for Authentication
+   • Purpose: Download age-restricted or private videos
+   • How: Export cookies from your browser using an extension
+   • Install: "Get cookies.txt LOCALLY" (Chrome/Edge)
+   • File: Place cookies.txt in project folder
+
+   Use Proxy
+   • Purpose: Bypass regional blocks or IP restrictions
+   • Format: http://proxy.example.com:8080 or socks5://...
+   • Tip: Use rotating proxies for large channels
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ LOG MESSAGES EXPLAINED                                                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   [HH:MM:SS] INFO: General information (black text)
+   └─ Normal operation messages
+
+   [HH:MM:SS] WARNING: Something unexpected (orange text)
+   └─ Usually handled automatically
+
+   [HH:MM:SS] ERROR: Something went wrong (red text)
+   └─ Check internet/settings, try again
+
+   [HH:MM:SS] SUCCESS: Task completed (green text)
+   └─ Operation finished successfully
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ TROUBLESHOOTING QUICK FIXES                                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   Problem: "HTTP 403 Forbidden"
+   Fix: • Update yt-dlp: pip install --upgrade yt-dlp
+        • Increase sleep interval to 5+ seconds
+        • Try using cookies from your browser
+        • Use a proxy service
+
+   Problem: "FFmpeg not found"
+   Fix: • Download FFmpeg from ffmpeg.org
+        • Add to system PATH
+        • Verify: ffmpeg -version
+
+   Problem: "No videos found"
+   Fix: • Check URL format (must end with /videos)
+        • Make sure channel has public videos
+        • Try different URL format
+
+   Problem: "Download is slow"
+   Fix: • Reduce sleep interval to 1 second
+        • Check internet connection speed
+        • Use a wired connection instead of WiFi
+
+   Problem: "Download stuck or hangs"
+   Fix: • Click "Stop Download" button
+        • Increase sleep interval
+        • Try again
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ FILE STRUCTURE                                                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   run_gui.py                          ← START HERE: GUI launcher
+   gui_app.py                          ← Modern tkinter interface
+   downloader_core.py                  ← Core download engine
+   youtube_channel_downloader.py       ← CLI wrapper
+   requirements.txt                    ← Python dependencies
+   GETTING_STARTED.md                  ← Beginner's guide
+   README_NEW.md                       ← Full documentation
+   README.md                           ← Original documentation
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ KEYBOARD SHORTCUTS (GUI)                                                    │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   (To be added in future versions)
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ PERFORMANCE EXPECTATIONS                                                    │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   Small Channel (1-10 videos):     5-15 minutes
+   Medium Channel (10-50 videos):   30-90 minutes
+   Large Channel (50-100 videos):   2-4 hours
+   Very Large Channel (100+ videos): 4+ hours
+
+   Tip: Use selective downloading for large channels!
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ BEST PRACTICES                                                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   ✓ Start with small channels to test setup
+   ✓ Use default sleep interval (2 seconds) first
+   ✓ Only increase to 5+ seconds if getting errors
+   ✓ Use selective download for 50+ video channels
+   ✓ Download during off-peak hours for better speeds
+   ✓ Verify internet connection before starting
+   ✓ Keep FFmpeg updated
+   ✓ Update yt-dlp: pip install --upgrade yt-dlp
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ USEFUL URLS                                                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   FFmpeg Download:   https://ffmpeg.org/download.html
+   yt-dlp Project:    https://github.com/yt-dlp/yt-dlp
+   Python Download:   https://www.python.org/downloads/
+   Get Cookies Ext:   Chrome Web Store (search "get cookies.txt")
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+                    READY TO START? → python run_gui.py
+
+═══════════════════════════════════════════════════════════════════════════════
