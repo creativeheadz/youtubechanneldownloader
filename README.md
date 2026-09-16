@@ -1,128 +1,157 @@
-# YouTube Channel Downloader
+# YouTube Downloader
 
-A Python script to download all videos from a YouTube channel in two cycles:
-1. **Cycle 1**: Downloads WebM video files with thumbnails
-2. **Cycle 2**: Extracts high-quality MP3 audio files (320 kbps)
+A desktop app for pulling videos off YouTube in bulk: point it at a channel or
+playlist, tick what you want, and download it as video or as tagged audio. It
+also records live streams and cuts them into one file per track.
 
-## Features
-
-- Two-cycle download process (WebM videos first, then MP3 extraction)
-- Downloads video thumbnails as JPG files
-- High-quality MP3 audio (320 kbps)
-- Organized folder structure (webm/, mp3/, thumbnails/)
-- Handles channel names automatically
-- Resume interrupted downloads
-- Error handling for unavailable videos
-
-## Prerequisites
-
-- Python 3.6 or higher
-- FFmpeg (required for audio conversion)
-
-### Installing FFmpeg
-
-**Windows:**
-1. Download from [ffmpeg.org](https://ffmpeg.org/download.html)
-2. Extract and add to PATH, or use: `winget install ffmpeg`
-
-**Linux (Ubuntu/Debian):**
-```bash
-sudo apt update
-sudo apt install ffmpeg
+```
+python run_gui.py
 ```
 
-**macOS:**
+## What it does
+
+- **Channel or playlist** — lists every video, then downloads the ones you tick.
+- **Single video** — paste a link, press Download.
+- **Audio only** — mp3, m4a, opus, flac or wav, tagged with title, artist and
+  date. It fetches the audio stream, so it never downloads the picture at all.
+  See [AUDIO_ONLY.md](AUDIO_ONLY.md).
+- **Livestream → tracks** — records a stream and writes each song as its own
+  MP3 while it plays. See [LIVESTREAM_SPLITTING.md](LIVESTREAM_SPLITTING.md).
+- **Preview and log** — the thumbnail of the selected (and the downloading)
+  video, and a running log of what yt-dlp is doing.
+
+## Requirements
+
+| | |
+|---|---|
+| Python | 3.9 or newer, with tkinter |
+| ffmpeg | required for audio, and for merging video+audio streams |
+| Node or Deno | optional, but YouTube's player challenges need a JS runtime |
+| YouTube Data API key | optional, makes harvesting large channels much faster |
+
+**ffmpeg**
+
 ```bash
-brew install ffmpeg
+sudo apt install ffmpeg        # Debian/Ubuntu
+brew install ffmpeg            # macOS
+winget install ffmpeg          # Windows
 ```
 
-## Installation
+## Install
 
-1. Install Python dependencies:
 ```bash
+python -m venv venv
+source venv/bin/activate       # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## Usage
+## Run
 
-Basic usage:
 ```bash
-python youtube_channel_downloader.py <channel_url>
+python run_gui.py
 ```
 
-Specify custom output directory:
+On Windows you can also double-click `launch_gui.bat` (with a console) or
+`launch_gui_silent.vbs` (without), or build a standalone .exe — see
+[LAUNCHER_GUIDE.md](LAUNCHER_GUIDE.md).
+
+## The window
+
+```
+Save to   [ ~/Downloads/YouTube ]                    [Browse] [Open]
+┌ Channel / Playlist │ Single video │ Livestream │ Settings ┐
+│ Channel URL [ …………………………………………………… ]        [ Harvest ] │
+└──────────────────────────────────────────────────────────┘
+┌ search ─────────────────── [All] [None] ┐┌ Preview ──────┐
+│ ☑  1  Track title              1:02:00  ││    thumbnail  │
+│ ☑  2  Another one                 4:21  │├ Log ──────────┤
+│ ☐  3  Not this one                1:35  ││ 21:06 ✓ done  │
+└─────────────────────────────────────────┘└───────────────┘
+Save as [ Video │ Audio ] mp3 ▾ 320 ▾   [Download selected] [Stop]
+```
+
+- The **output folder** and the **Video / Audio** switch apply to everything,
+  whichever tab you are on.
+- In the table: click the **box** to include or exclude a video, click the
+  **row** to preview it, **Space** toggles the highlighted one. Unticked rows
+  grey out. **All** and **None** apply to whatever the search box is showing.
+- **Dark / Light** switch sits in the top right.
+
+### A typical run
+
+1. Paste a channel URL — `youtube.com/@handle`, `/channel/UC…`, or a playlist
+   link — into the **Channel / Playlist** tab and press **Harvest**.
+2. Untick anything you don't want, or search and use **None** then tick a few.
+3. Pick **Video** or **Audio** in the bottom bar.
+4. **Download selected**. Progress runs along the bottom; **Stop** ends the run
+   after the current video.
+
+## Where files land
+
+```
+~/Downloads/YouTube/
+└── ChannelName/                     ← made automatically from the channel
+    ├── Some Video.mp4               ← or .mp3/.m4a/… in audio mode
+    └── Another Video.mp4
+```
+
+Single-video downloads go straight into the output folder. Livestream
+recordings get their own folder named after the stream.
+
+## YouTube API key (optional)
+
+Without a key the app asks yt-dlp to list the channel, which works but is slow
+on big channels. With a key it uses the official API instead.
+
+1. Create a key in the [Google Cloud console](https://console.cloud.google.com/)
+   and enable **YouTube Data API v3** — the long version is in
+   [documentation/SETUP_OFFICIAL_API.md](documentation/SETUP_OFFICIAL_API.md).
+2. Paste it into the **Settings** tab and press **Save key**.
+
+Keys are kept in `.env`, one per line, which is gitignored — do not paste a key
+into any file that gets committed.
+
+## Command line
+
+The GUI is the main way in, but each piece runs on its own:
+
 ```bash
-python youtube_channel_downloader.py <channel_url> <output_directory>
+python youtube_channel_downloader.py <channel_url> [output_dir]   # whole channel
+python livestream_splitter.py <livestream_url> [output_dir]       # record + split
+python extract_mp3.py <folder> [output_folder]                    # videos you already have
 ```
 
-### Examples
+## Project layout
 
-Download from a channel (using @ handle):
-```bash
-python youtube_channel_downloader.py https://www.youtube.com/@Macroblank/videos
-```
-
-Download to a custom directory:
-```bash
-python youtube_channel_downloader.py https://www.youtube.com/@Macroblank/videos my_music
-```
-
-## Output Structure
-
-Files are organized in a structured folder hierarchy:
-```
-downloads/
-└── Macroblank/
-    ├── webm/
-    │   ├── Video Title 1.webm
-    │   ├── Video Title 2.webm
-    │   └── Video Title 3.webm
-    ├── mp3/
-    │   ├── Video Title 1.mp3
-    │   ├── Video Title 2.mp3
-    │   └── Video Title 3.mp3
-    └── thumbnails/
-        ├── Video Title 1.jpg
-        ├── Video Title 2.jpg
-        └── Video Title 3.jpg
-```
-
-## How It Works
-
-**Cycle 1: WebM + Thumbnails**
-- Downloads best quality WebM videos
-- Extracts and converts thumbnails to JPG format
-- Stores WebM files in `webm/` folder
-- Stores thumbnails in `thumbnails/` folder
-
-**Cycle 2: MP3 Extraction**
-- Downloads best audio quality
-- Converts to 320 kbps MP3
-- Stores MP3 files in `mp3/` folder
-
-## Notes
-
-- The script runs two complete passes through the channel
-- Channel name is extracted from the URL and used as the folder name
-- If a download is interrupted, you can re-run the same command to resume
-- Invalid or private videos are skipped automatically
-- WebM files can be played in VLC or other compatible media players
+| File | What it is |
+|---|---|
+| `run_gui.py` | launcher for the GUI |
+| `gui_app.py` | the CustomTkinter interface |
+| `downloader_core.py` | harvesting and downloading, video and audio |
+| `youtube_api.py` | YouTube Data API v3 client |
+| `livestream_splitter.py` | live recording and track splitting |
+| `extract_mp3.py` | batch MP3 conversion of existing files |
+| `youtube_channel_downloader.py` | command-line wrapper for the core |
+| `documentation/` | older setup guides and design notes |
 
 ## Troubleshooting
 
-**Error: FFmpeg not found**
-- Make sure FFmpeg is installed and available in your system PATH
+**"ffmpeg is required for audio-only downloads"** — install ffmpeg and make
+sure it is on PATH. The Settings tab says whether it was found.
 
-**Error: Unable to download**
-- Check your internet connection
-- Verify the channel URL is correct
-- Some videos may be unavailable due to restrictions
+**HTTP 403, or "Sign in to confirm you're not a bot"** — the downloader
+retries by re-extracting, then without cookies, then against the `tv` and
+`android_vr` players. If everything fails, log into YouTube in Firefox, Chrome,
+Brave or Edge; cookies are picked up from the first one that has them.
 
-**Slow downloads**
-- This is normal for large channels
-- The script will continue running until all videos are downloaded
-- You can interrupt with Ctrl+C and resume later
+**"No JavaScript runtime found"** — install Node or Deno. Without one, some
+formats are unavailable. A Node installed through nvm is found automatically.
 
-## License
+**Harvest is slow** — add an API key (see above).
 
-This tool is for personal use only. Respect YouTube's Terms of Service and copyright laws.
+**Some videos fail** — private, removed and members-only videos are reported
+per video in the log; the rest of the run continues.
+
+## Notes
+
+For personal use. Respect YouTube's Terms of Service and copyright law.
