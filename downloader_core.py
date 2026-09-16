@@ -1,95 +1,106 @@
 #!/usr/bin/env python3
 """
-YouTube Channel Downloader - Core Module
-Contains all download logic with support for:
-- Cookies/authentication
-- Proxy support
-- Configurable sleep intervals
-- Video info harvesting before download
+YouTube Channel Downloader - Core Module (Simplified)
+Simple, clean approach:
+- Use YouTube API v3 for harvesting channel videos
+- Use basic yt-dlp for downloading videos
+- Decouple download and conversion (separate tools)
 """
 
 import os
-import sys
 import re
-import json
 import time
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Callable
 from yt_dlp import YoutubeDL
+from youtube_api import YouTubeAPIClient
+
+
+# Audio containers offered for audio-only downloads. The lossless ones ignore
+# any bitrate setting, so callers should not offer one for them.
+AUDIO_FORMATS = ('mp3', 'm4a', 'opus', 'flac', 'wav')
+LOSSLESS_AUDIO_FORMATS = ('flac', 'wav')
+
+# yt-dlp asks ffmpeg to do the extraction, so without it an audio-only run
+# downloads the stream and then fails at the last step.
+FFMPEG_HINT = ("ffmpeg is required for audio-only downloads - install it "
+               "(Linux: sudo apt install ffmpeg, macOS: brew install ffmpeg, "
+               "Windows: winget install ffmpeg)")
+
+
+def ffmpeg_available() -> bool:
+    """Whether ffmpeg can be found on PATH."""
+    return shutil.which('ffmpeg') is not None
+
+
+def audio_only_opts(audio_format: str = 'mp3', quality: str = '320') -> Dict:
+    """
+    yt-dlp options that download the sound only and drop the picture.
+
+    'bestaudio' fetches the audio-only stream rather than pulling a full video
+    and discarding the image, so these downloads move a fraction of the bytes.
+    ffmpeg then just re-containers the stream when it is already in the format
+    asked for, and only re-encodes (at `quality` kbps) when it has to - which
+    is why m4a/opus ask for a matching source stream first.
+    """
+    audio_format = (audio_format or 'mp3').lower()
+    if audio_format not in AUDIO_FORMATS:
+        raise ValueError(f"Unsupported audio format: {audio_format!r} "
+                         f"(expected one of {', '.join(AUDIO_FORMATS)})")
+
+    # Prefer a source stream that needs no re-encoding for this container.
+    source = {
+        'm4a': 'bestaudio[ext=m4a]/bestaudio/best',
+        'opus': 'bestaudio[ext=webm]/bestaudio/best',
+    }.get(audio_format, 'bestaudio/best')
+
+    extract = {'key': 'FFmpegExtractAudio', 'preferredcodec': audio_format}
+    if audio_format not in LOSSLESS_AUDIO_FORMATS:
+        extract['preferredquality'] = str(quality)
+
+    return {
+        'format': source,
+        'postprocessors': [
+            extract,
+            # Title/artist/date from YouTube, so the files are not untagged.
+            {'key': 'FFmpegMetadata'},
+        ],
+    }
 
 
 class DownloadConfig:
-    """Configuration for downloads."""
+    """Minimal configuration."""
 
     def __init__(self):
-        self.use_cookies = False
-        self.cookies_file = None
-        self.use_proxy = False
-        self.proxy_url = None
-        self.sleep_interval = 2.0  # seconds between videos
-        self.socket_timeout = 30
-        self.retries = 10
-        self.fragment_retries = 10
-
-    def to_dict(self):
-        """Convert config to dictionary."""
-        return {
-            'use_cookies': self.use_cookies,
-            'cookies_file': self.cookies_file,
-            'use_proxy': self.use_proxy,
-            'proxy_url': self.proxy_url,
-            'sleep_interval': self.sleep_interval,
-            'socket_timeout': self.socket_timeout,
-            'retries': self.retries,
-            'fragment_retries': self.fragment_retries,
-        }
-
-    @staticmethod
-    def from_dict(data: Dict):
-        """Create config from dictionary."""
-        config = DownloadConfig()
-        for key, value in data.items():
-            if hasattr(config, key):
-                setattr(config, key, value)
-        return config
-
-
-def sanitize_filename(filename):
-    """Remove or replace characters that are invalid in filenames."""
-    filename = re.sub(r'[<>:"/\\|?*]', '_', filename)
-    filename = filename.strip('. ')
-    return filename
-
-
-def get_channel_name(url):
-    """Extract channel name from URL."""
-    match = re.search(r'@([^/]+)', url)
-    if match:
-        return sanitize_filename(match.group(1))
-
-    match = re.search(r'/channel/([^/]+)', url)
-    if match:
-        return sanitize_filename(match.group(1))
-
-    return "channel"
+        self.youtube_api_key = None
+        self.sleep_interval = 1.0  # seconds between downloads
+        self.browser_for_cookies = None  # None = auto-detect, '' = disable
+        self.retry_backoff = 5.0  # seconds, scaled by the attempt number
+        self.audio_only = False       # keep the sound, skip the video stream
+        self.audio_format = 'mp3'     # one of AUDIO_FORMATS
+        self.audio_quality = '320'    # kbps; ignored by the lossless formats
 
 
 class YouTubeChannelDownloader:
-    """Main downloader class with full feature support."""
+    """Simple YouTube channel downloader."""
 
-    def __init__(self, config: Optional[DownloadConfig] = None, log_callback: Optional[Callable] = None):
-        """
-        Initialize downloader.
-
-        Args:
-            config: DownloadConfig instance
-            log_callback: Function to call for logging (will receive log messages)
-        """
+    def __init__(self, config: Optional[DownloadConfig] = None, log_callback: Optional[Callable] = None, thumbnail_callback: Optional[Callable] = None):
+        """Initialize downloader."""
         self.config = config or DownloadConfig()
         self.log_callback = log_callback
+        self.thumbnail_callback = thumbnail_callback
         self.video_info_list = []
         self.stop_requested = False
+
+        # Initialize API client if key provided
+        self.api_client = None
+        if self.config.youtube_api_key:
+            try:
+                self.api_client = YouTubeAPIClient(self.config.youtube_api_key, self.log)
+            except Exception as e:
+                self.log(f"Warning: Could not initialize API: {e}")
 
     def log(self, message: str, level: str = "INFO"):
         """Log a message."""
@@ -101,236 +112,300 @@ class YouTubeChannelDownloader:
         else:
             print(formatted)
 
-    def _build_ydl_options(self, output_dir: str, extract_info_only: bool = False) -> Dict:
-        """Build yt-dlp options with config."""
-        opts = {
-            'format': 'bestvideo[ext=webm]+bestaudio[ext=webm]/best[ext=webm]/best',
-            'outtmpl': str(Path(output_dir) / '%(title)s.%(ext)s'),
-            'writethumbnail': True,
-            'postprocessors': [{
-                'key': 'FFmpegThumbnailsConvertor',
-                'format': 'jpg',
-            }],
-            'ignoreerrors': True,
-            'no_warnings': False,
-            'quiet': False,
-            'extract_flat': 'in_playlist',  # Don't download, just get info
-            'playlistend': None,
-            'continuedl': True,
-            'noplaylist': False,
-            'socket_timeout': self.config.socket_timeout,
-            'retries': self.config.retries,
-            'fragment_retries': self.config.fragment_retries,
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'en-us,en;q=0.5',
-                'Accept-Encoding': 'gzip, deflate',
-                'Connection': 'keep-alive',
-            },
-        }
-
-        # Add cookies if enabled
-        if self.config.use_cookies and self.config.cookies_file:
-            opts['cookiefile'] = self.config.cookies_file
-            self.log(f"Using cookies from: {self.config.cookies_file}")
-
-        # Add proxy if enabled
-        if self.config.use_proxy and self.config.proxy_url:
-            opts['proxy'] = self.config.proxy_url
-            self.log(f"Using proxy: {self.config.proxy_url}")
-
-        return opts
-
     def harvest_channel_info(self, channel_url: str) -> List[Dict]:
         """
-        Extract video information from channel without downloading.
-
-        Args:
-            channel_url: YouTube channel URL
-
-        Returns:
-            List of video info dictionaries
+        Get video list from a YouTube channel or playlist.
+        Uses official YouTube API if available.
         """
-        self.log(f"Harvesting channel information from: {channel_url}")
+        self.log(f"Harvesting: {channel_url}")
 
-        # Ensure we're getting the videos tab
-        if not channel_url.endswith('/videos'):
-            if channel_url.endswith('/'):
-                channel_url = channel_url + 'videos'
-            else:
-                channel_url = channel_url + '/videos'
+        # Try API first
+        if self.api_client:
+            try:
+                self.log("Using YouTube API v3...")
 
-        opts = self._build_ydl_options("")
-        opts['extract_flat'] = 'in_playlist'
-        opts['skip_download'] = True
+                # Check if it's a playlist URL
+                if 'list=' in channel_url or re.match(r'^[A-Z]{2}[A-Za-z0-9_-]{16,}$', channel_url):
+                    self.log("Detected playlist URL")
+                    videos = self.api_client.get_playlist_videos(channel_url)
+                else:
+                    # It's a channel URL
+                    videos = self.api_client.get_channel_videos(channel_url)
 
+                if videos:
+                    self.log(f"Found {len(videos)} videos")
+                    self.video_info_list = videos
+                    return videos
+            except Exception as e:
+                self.log(f"API failed: {e}, trying alternative method...")
+
+        # Fallback: Use yt-dlp to get video IDs from channel/playlist
+        self.log("Extracting videos...")
         videos = []
+
         try:
-            with YoutubeDL(opts) as ydl:
-                result = ydl.extract_info(channel_url, download=False)
+            ydl_opts = {
+                'quiet': True,
+                'no_warnings': True,
+                'extract_flat': 'in_playlist',
+                'skip_download': True,
+                'js_runtimes': {'node': {}},
+                'remote_components': {'ejs:github': {}},
+            }
+
+            # Determine if it's a playlist or channel
+            url = channel_url
+            is_playlist = 'list=' in url or re.match(r'^[A-Z]{2}[A-Za-z0-9_-]{16,}$', url)
+
+            # For channels, make sure we have the /videos URL
+            if not is_playlist:
+                if not url.endswith('/videos'):
+                    if not url.endswith('/'):
+                        url += '/'
+                    url += 'videos'
+
+            with YoutubeDL(ydl_opts) as ydl:
+                result = ydl.extract_info(url, download=False)
 
                 if 'entries' in result:
                     for i, entry in enumerate(result['entries'], 1):
                         if entry:
-                            video_data = {
-                                'id': entry.get('id', 'unknown'),
-                                'title': entry.get('title', 'Unknown Title'),
-                                'url': entry.get('url', ''),
+                            video = {
+                                'id': entry.get('id', ''),
+                                'title': entry.get('title', 'Unknown'),
                                 'duration': entry.get('duration', 0),
-                                'upload_date': entry.get('upload_date', 'Unknown'),
-                                'view_count': entry.get('view_count', 0),
-                                'selected': True,  # Default to selected
+                                'url': f"https://www.youtube.com/watch?v={entry.get('id', '')}",
+                                'selected': True,
                             }
-                            videos.append(video_data)
-                            self.log(f"Found video {i}: {video_data['title'][:50]}...")
+                            videos.append(video)
+                            if i % 10 == 0:
+                                self.log(f"Found {i} videos...")
+
+            self.log(f"Found {len(videos)} videos total")
+            self.video_info_list = videos
+            return videos
 
         except Exception as e:
-            self.log(f"Error harvesting channel info: {e}", level="ERROR")
+            self.log(f"Error: {e}")
+            return []
 
-        self.video_info_list = videos
-        self.log(f"Harvested {len(videos)} videos from channel")
-        return videos
-
-    def download_channel_videos(self, channel_url: str, output_base_dir: str = "downloads",
-                                video_ids_to_download: Optional[List[str]] = None) -> None:
+    def download_channel_videos(self, channel_url: str, output_dir: str = "downloads",
+                                video_ids_to_download: Optional[List[str]] = None) -> Dict[str, List[str]]:
         """
-        Download selected videos from a YouTube channel.
+        Download selected videos from channel.
+        Stores video files, or audio-only files when config.audio_only is set.
 
-        Args:
-            channel_url: URL of the YouTube channel
-            output_base_dir: Base directory for downloads
-            video_ids_to_download: List of video IDs to download (None = all)
+        Returns {'ok': [...], 'failed': [...]} so callers can report honestly
+        instead of assuming the run succeeded.
         """
-        if self.stop_requested:
-            self.log("Download cancelled by user")
-            return
 
-        channel_name = get_channel_name(channel_url)
-        output_dir = Path(output_base_dir) / channel_name
-        webm_dir = output_dir / "webm"
-        mp3_dir = output_dir / "mp3"
-        thumb_dir = output_dir / "thumbnails"
+        results: Dict[str, List[str]] = {'ok': [], 'failed': []}
 
-        webm_dir.mkdir(parents=True, exist_ok=True)
-        mp3_dir.mkdir(parents=True, exist_ok=True)
-        thumb_dir.mkdir(parents=True, exist_ok=True)
+        if not video_ids_to_download:
+            self.log("No videos selected")
+            return results
 
-        self.log(f"Channel: {channel_name}")
-        self.log(f"Output directory: {output_dir}")
+        if self.config.audio_only and not ffmpeg_available():
+            self.log(FFMPEG_HINT, "ERROR")
+            results['failed'] = list(video_ids_to_download)
+            return results
 
-        # Ensure we're getting the videos tab
-        if not channel_url.endswith('/videos'):
-            if channel_url.endswith('/'):
-                channel_url = channel_url + 'videos'
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        what = (f"audio ({self.config.audio_format})" if self.config.audio_only
+                else "videos")
+        self.log(f"Downloading {len(video_ids_to_download)} {what} to: {output_path}")
+
+        base_opts = self._ydl_opts(output_path)
+        browser = self._cookie_browser()
+        if browser:
+            base_opts['cookiesfrombrowser'] = (browser,)
+        plans = self._attempt_plans(browser)
+
+        total = len(video_ids_to_download)
+        for i, video_id in enumerate(video_ids_to_download, 1):
+            if self.stop_requested:
+                self.log("Download stopped by user")
+                break
+
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            self.log(f"[{i}/{total}] Downloading: {video_id}")
+
+            # Notify thumbnail callback about current video
+            if self.thumbnail_callback:
+                self.thumbnail_callback(video_id)
+
+            error = self._download_one(url, base_opts, plans)
+            if error is None:
+                self.log("✓ Downloaded successfully")
+                results['ok'].append(video_id)
             else:
-                channel_url = channel_url + '/videos'
+                self.log(f"✗ Failed: {error}", "ERROR")
+                results['failed'].append(video_id)
 
-        # CYCLE 1: Download WebM videos with thumbnails
-        self.log("CYCLE 1: Downloading WebM videos and thumbnails...")
+            # Sleep between downloads to avoid rate limiting
+            if i < total:
+                time.sleep(self.config.sleep_interval)
 
-        webm_opts = self._build_ydl_options(str(webm_dir))
-        webm_opts['format'] = 'bestvideo[ext=webm]+bestaudio[ext=webm]/best[ext=webm]/best'
+        if results['failed']:
+            self.log(f"Finished: {len(results['ok'])} downloaded, "
+                     f"{len(results['failed'])} failed", "WARNING")
+        else:
+            self.log("✓ All downloads complete!")
+        return results
 
-        downloaded = 0
-        failed = 0
+    # Worth another attempt: YouTube hands out short-lived media URLs and will
+    # intermittently 403 a good one, or rate-limit a burst. Anything else
+    # (private, removed, members-only) fails identically on a retry, so it is
+    # surfaced straight away rather than slept on three more times.
+    TRANSIENT_ERROR_RE = re.compile(
+        r'\b40[39]\b|\b429\b|too many requests|timed out|timeout|'
+        r'connection (?:reset|aborted|refused)|remote end closed|'
+        r'temporarily|try again',
+        re.IGNORECASE)
 
-        try:
-            with YoutubeDL(webm_opts) as ydl:
-                # If specific videos provided, download only those
-                if video_ids_to_download:
-                    for i, video_id in enumerate(video_ids_to_download, 1):
-                        if self.stop_requested:
-                            break
+    def _download_one(self, url: str, base_opts: Dict, plans: List) -> Optional[str]:
+        """
+        Download one video, walking the fallback plans until one sticks.
+        Returns None on success, or the last error message.
+        """
+        last_error = None
 
-                        video_url = f"https://www.youtube.com/watch?v={video_id}"
-                        self.log(f"Downloading video {i}/{len(video_ids_to_download)}: {video_id}")
+        for attempt, (label, overrides) in enumerate(plans):
+            if self.stop_requested:
+                break
 
-                        try:
-                            ydl.download([video_url])
-                            downloaded += 1
-                        except Exception as e:
-                            self.log(f"Failed to download {video_id}: {e}", level="WARNING")
-                            failed += 1
+            if attempt:
+                delay = self.config.retry_backoff * attempt
+                self.log(f"Retrying ({label}) in {delay:.0f}s...", "WARNING")
+                time.sleep(delay)
 
-                        # Sleep between downloads
-                        if i < len(video_ids_to_download) and self.config.sleep_interval > 0:
-                            time.sleep(self.config.sleep_interval)
-                else:
-                    # Download entire channel
-                    ydl.download([channel_url])
-                    downloaded = len(list(webm_dir.glob("*.webm")))
+            opts = {**base_opts, **overrides}
+            opts = {k: v for k, v in opts.items() if v is not None}
 
-            self.log("CYCLE 1 COMPLETE: WebM videos and thumbnails downloaded!")
-            self.log(f"WebM files: {webm_dir.absolute()}")
+            try:
+                # A fresh YoutubeDL per attempt: re-extraction is the whole
+                # point of the retry, and a reused instance can serve the same
+                # stale media URLs back from its caches.
+                with YoutubeDL(opts) as ydl:
+                    ydl.download([url])
+                if attempt:
+                    self.log(f"Succeeded on retry ({label})")
+                return None
+            except Exception as e:
+                last_error = self._clean_error(e)
+                if not self.TRANSIENT_ERROR_RE.search(last_error):
+                    return last_error
 
-        except Exception as e:
-            self.log(f"Error in Cycle 1: {e}", level="ERROR")
+        return last_error
 
-        # Move thumbnails to dedicated folder
-        for thumb in webm_dir.glob("*.jpg"):
-            dest = thumb_dir / thumb.name
-            if not dest.exists():
-                thumb.rename(dest)
-            else:
-                thumb.unlink()
+    def _attempt_plans(self, browser: Optional[str]) -> List:
+        """
+        Ordered fallbacks for a single video, as (label, option overrides).
 
-        # CYCLE 2: Convert existing WebM files to MP3
-        if not self.stop_requested:
-            self.log("CYCLE 2: Converting WebM files to MP3...")
+        A 403 on a media URL is usually a stale URL or a rate-limit rather than
+        a real refusal, so the first retry simply extracts again. Failing that
+        we drop the cookies - an authenticated session attracts stricter
+        bot-gating on public videos - and finally pin the player clients that
+        serve ungated URLs ('android_vr' needs no JS player or PO token, 'tv'
+        still honours cookies; 'web*' clients are being forced onto SABR).
+        """
+        plans = [('default', {}), ('fresh extraction', {})]
+        if browser:
+            plans.append(('without cookies', {'cookiesfrombrowser': None}))
+        plans.append(('tv/android_vr client', {
+            'cookiesfrombrowser': None,
+            'extractor_args': {'youtube': {'player_client': ['tv', 'android_vr']}},
+        }))
+        return plans
 
-            webm_files = list(webm_dir.glob("*.webm"))
+    def _ydl_opts(self, output_path: Path) -> Dict:
+        """Base yt-dlp options shared by every download attempt."""
+        opts = {
+            'format': 'bestvideo+bestaudio/best',
+            'merge_output_format': 'mp4',
+            'outtmpl': str(output_path / '%(title)s.%(ext)s'),
+            'quiet': True,
+            'no_warnings': True,
+            'no_color': True,        # keep ANSI escapes out of the GUI log
+            'retries': 10,           # yt-dlp's own per-request retries
+            'fragment_retries': 10,
+            'extractor_retries': 3,
+            'remote_components': {'ejs:github': {}},
+        }
+        if self.config.audio_only:
+            # Nothing to mux when there is no video track.
+            opts.pop('merge_output_format', None)
+            opts.update(audio_only_opts(self.config.audio_format,
+                                        self.config.audio_quality))
+        runtime = self._js_runtime()
+        if runtime:
+            opts['js_runtimes'] = runtime
+        return opts
 
-            if not webm_files:
-                self.log("No WebM files found to convert!")
-            else:
-                self.log(f"Found {len(webm_files)} WebM files to convert")
+    @staticmethod
+    def _clean_error(err: Exception) -> str:
+        """yt-dlp colourises its messages; raw escapes look like junk in the GUI."""
+        text = re.sub(r'\x1b\[[0-9;]*m', '', str(err))
+        return re.sub(r'^ERROR:\s*', '', text.strip())
 
-                converted = 0
-                convert_failed = 0
+    def _js_runtime(self) -> Optional[Dict]:
+        """
+        yt-dlp needs a JS runtime to solve YouTube's player challenges, but only
+        looks for 'deno' on PATH by default. Node is usually installed via nvm,
+        whose PATH a desktop launcher does not inherit - which is why downloads
+        can behave differently from the terminal - so resolve it to an absolute
+        path ourselves and hand that over.
+        """
+        if hasattr(self, '_resolved_runtime'):
+            return self._resolved_runtime
 
-                for idx, webm_file in enumerate(webm_files, 1):
-                    if self.stop_requested:
-                        break
+        self._resolved_runtime = None
+        for name in ('deno', 'node', 'bun'):
+            path = shutil.which(name)
+            if path:
+                self._resolved_runtime = {name: {'path': path}}
+                break
+        else:
+            nvm = sorted(Path.home().glob('.nvm/versions/node/*/bin/node'), reverse=True)
+            if nvm:
+                self._resolved_runtime = {'node': {'path': str(nvm[0])}}
 
-                    mp3_file = mp3_dir / f"{webm_file.stem}.mp3"
+        if not self._resolved_runtime:
+            self.log("No JavaScript runtime found (deno/node) - some formats "
+                     "may be unavailable", "WARNING")
+        return self._resolved_runtime
 
-                    if mp3_file.exists():
-                        self.log(f"Skipping (already exists): {webm_file.name}")
-                        continue
+    def _cookie_browser(self) -> Optional[str]:
+        """
+        Pick a browser to take cookies from, for private or members-only videos.
+        Resolved once and cached; set browser_for_cookies='' to opt out.
+        """
+        configured = self.config.browser_for_cookies
+        if configured == '':
+            return None
+        if configured:
+            return configured
+        if hasattr(self, '_detected_browser'):
+            return self._detected_browser
 
-                    self.log(f"Converting {idx}/{len(webm_files)}: {webm_file.name}")
-
-                    try:
-                        subprocess.run([
-                            'ffmpeg',
-                            '-i', str(webm_file),
-                            '-vn',
-                            '-ar', '44100',
-                            '-ac', '2',
-                            '-b:a', '320k',
-                            str(mp3_file)
-                        ], check=True, capture_output=True)
-                        converted += 1
-                        self.log(f"✓ Converted successfully")
-
-                    except subprocess.CalledProcessError as e:
-                        convert_failed += 1
-                        self.log(f"✗ Failed to convert: {e}", level="ERROR")
-                    except FileNotFoundError:
-                        self.log("FFmpeg not found! Please install FFmpeg.", level="ERROR")
-                        return
-
-                self.log(f"CYCLE 2 COMPLETE: Converted {converted} files, {convert_failed} failed")
-                self.log(f"MP3 files: {mp3_dir.absolute()}")
-
-        # Final summary
-        self.log("ALL DOWNLOADS COMPLETE!")
-        self.log(f"WebM videos:  {webm_dir.absolute()}")
-        self.log(f"MP3 audio:    {mp3_dir.absolute()}")
-        self.log(f"Thumbnails:   {thumb_dir.absolute()}")
+        from yt_dlp.cookies import extract_cookies_from_browser
+        self._detected_browser = None
+        for browser in ('firefox', 'chrome', 'brave', 'edge'):
+            try:
+                extract_cookies_from_browser(browser)
+                self._detected_browser = browser
+                self.log(f"Using cookies from: {browser}")
+                break
+            except Exception:
+                continue
+        if not self._detected_browser:
+            self.log("No browser cookies found - private videos will be skipped",
+                     "WARNING")
+        return self._detected_browser
 
     def request_stop(self):
-        """Request the downloader to stop gracefully."""
+        """Stop downloads gracefully."""
         self.stop_requested = True
-        self.log("Stop requested - will finish current operation")
+        self.log("Stop requested...")

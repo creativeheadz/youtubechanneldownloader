@@ -1,0 +1,16 @@
+# Secrets - the YouTube API keys live here, one per line
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Build output
+build/
+dist/
+
+# Downloads and test output
+test_downloads/
+downloads/
